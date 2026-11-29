@@ -1,14 +1,14 @@
 # signal-events
 
 Receives incident reports (text + photos) sent over Signal, stores them in a
-local SQLite database, and generates summary reports (PDF/Markdown) — all
-designed to run on a laptop with **no network connection**, except for the
-one step that talks to Signal's servers.
+local SQLite database, and generates summary reports (PDF/Markdown) —
+designed to run on a laptop where the core work needs **no network
+connection**. Some features do use the network (see below).
 
 ## How it fits together
 
 ```
-Signal (phone) --link--> signal-cli (this laptop) --sync (needs network)--> SQLite + attachments/
+Signal (phone) --link--> signal-cli (this laptop) --receive (needs network)--> SQLite + attachments/
                                                                                     |
                                                                      heuristic field parser
                                                                                     |
@@ -17,10 +17,24 @@ Signal (phone) --link--> signal-cli (this laptop) --sync (needs network)--> SQLi
                                                                      PDF / Markdown report (offline)
 ```
 
-Only `signal-events sync` needs network access, since it talks to Signal's
-servers to fetch new messages. Everything else — reviewing events, editing
-fields, and generating reports — reads and writes only the local SQLite
-database and local files under `data/`, so it works fully offline.
+Reviewing events, editing fields and generating reports use only the local
+SQLite database and local files under `data/`, so they work offline.
+
+These need a network connection:
+
+- **Signal:** linking and account commands, receiving (`sync`, `watch`,
+  `serve --watch`) and every "Skicka ..." action that sends to a Signal
+  group.
+- **Maps:** downloading a map area needs a connection. With the default map
+  source (Lantmäteriet's FTP), viewing a map uses only cached tiles. With
+  the URL-based source in "Online" mode, tiles that aren't cached yet are
+  also fetched while you view the map (see "Map tiles" below).
+- **Setup:** installing the software and downloading an Ollama model.
+
+The optional AI features use an Ollama server, by default on this same
+computer (`localhost`), so they need no internet connection. If you point
+`SIGNAL_EVENTS_OLLAMA_URL` at another machine, the data they work on is
+sent there over the network.
 
 ## The 8 report fields
 
@@ -54,12 +68,13 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Optional: if you plan to use Lantmäteriet's free FTP map source (Inställningar
-→ "Kartkälla" → "Lantmäteriets FTP (GDAL)" — see "Kart-vy" under Day-to-day
-usage), also install GDAL as a system package (not in `requirements.txt` —
-this app calls its `gdal_translate` command-line tool, not its Python
-bindings): `brew install gdal` on macOS, or your distro's `gdal-bin`
-package on Linux. Not needed for the default URL-based map providers.
+For maps from the default source, Lantmäteriet's free FTP (Inställningar
+→ "Kartkälla" → "Lantmäteriets FTP (GDAL)" — see "Kart-vy" under
+Day-to-day usage), also install GDAL as a system package (not in
+`requirements.txt` — this app calls its `gdal_translate` command-line
+tool, not its Python bindings): `brew install gdal` on macOS, or your
+distro's `gdal-bin` package on Linux. GDAL isn't needed if you switch to
+the URL-based map source, or don't use maps.
 
 ### 2. Install and link signal-cli (one-time, needs network)
 
@@ -330,15 +345,17 @@ restart it (or the whole server, for `serve --watch`) to pick up a
 renamed group. An explicit `--group`/
 `--watch-group` CLI flag always overrides whatever's configured here.
 
-**Review and correct parsed events** (fully offline, run anytime):
+**Review and correct parsed events** (works offline, run anytime):
 
 ```bash
 python -m signal_events serve
 # open http://127.0.0.1:5000 in a browser
 ```
 
-`serve` on its own never touches the network — it only reads/writes the
-local database. To also pull new Signal messages continuously while the
+`serve` on its own doesn't receive from Signal, and reviewing and editing
+only read and write local data. Sending to Signal from the web UI,
+downloading map areas, and live map tiles (see "Map tiles" below) still
+use the network. To also pull new Signal messages continuously while the
 web UI is running, add `--watch` (runs the same group-poller as
 `signal-events watch`, in a background thread — including the report
 group doubling as the adjacent-units exchange channel):
@@ -482,8 +499,11 @@ until explicitly set. Once set, Inställningar also shows it converted to MGRS
 (`coordinates.to_mgrs`) — handy for cross-referencing against a report
 written in that format.
 
-**Map tiles: online by default, with a local-cache option for offline
-use.** Inställningar → "Kartläge" picks between the two:
+**Map tiles: from the local cache, or fetched live.** Inställningar →
+"Kartkälla" chooses where tiles come from. The default, **Lantmäteriets
+FTP (GDAL)**, only works as a bulk download, so maps show cached tiles
+only, whatever "Kartläge" is set to. With the **URL-based** source,
+"Kartläge" picks between the two:
 
 - **Online** (the default) — the app fetches each tile live from the
   configured provider the moment a map needs it, and caches it to disk as
@@ -1152,13 +1172,13 @@ pytest
   report/summary sends, triggered by a deliberate click in the web UI —
   it never sends anything on its own (`watch`/`sync` only read). The web
   UI binds to `127.0.0.1` by default so it isn't exposed on your network.
-- Map tiles default to "Online" mode (fetched live from Inställningar's
-  configured provider as needed, cached to `data/tiles/` as a side
-  effect) — set a tile provider token/key there before either map (the
-  "Kart-vy" view, or the map on an event's own page) will show real
-  imagery. "Lokal cache" mode and the "Ladda ner kartor för området"
-  bulk download remain available for a fully offline deployment. See
-  "Kart-vy" under Day-to-day usage. The `mgrs`/`certifi` PyPI packages this
+- Maps use Lantmäteriet's FTP source by default, which shows only
+  downloaded tiles: install GDAL and use "Ladda ner kartor för området"
+  before expecting real imagery on either map (the "Kart-vy" view, or the
+  map on an event's own page). To fetch tiles while viewing instead,
+  switch "Kartkälla" to the URL-based source, set a tile provider
+  token/key and keep "Kartläge" on "Online". See "Kart-vy" under
+  Day-to-day usage. The `mgrs`/`certifi` PyPI packages this
   depends on (see requirements.txt) are themselves offline once
   installed — `certifi` in particular is there so tile requests work out
   of the box even on a fresh python.org macOS install, which otherwise
