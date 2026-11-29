@@ -1166,6 +1166,27 @@ pytest
   HTTPS request with a certificate-verify error until you separately run
   its "Install Certificates.command".
 
+## Versioning and releases
+
+The version number is set in one place, `__version__` in
+`signal_events/__init__.py`. It's shown at the bottom of the web pages
+(not the login page), recorded in Systemlogg each time the server
+starts, and printed by:
+
+```bash
+python -m signal_events --version
+```
+
+Numbers are `MAJOR.MINOR.PATCH`: raise PATCH for fixes and MINOR for new
+features. While MAJOR is 0, a MINOR release may also change behaviour
+incompatibly.
+
+To release: change `__version__`, run the tests, commit and push, then
+tag that commit with the same number prefixed by `v` (for example
+`v0.1.0`), push the tag, and create a GitHub release from it. The number
+isn't updated automatically between releases, so code from `main` can be
+newer than the version it shows.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

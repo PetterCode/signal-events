@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import analysis, config, db, duplicates, naming, triviality
+from . import __version__, analysis, config, db, duplicates, naming, triviality
 from .reports import generator
 
 _SINCE_PRESETS = {
@@ -274,7 +274,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
     # the env var/default, not this actual --host value.
     app.config["BIND_HOST"] = args.host
     with db.get_connection() as conn:
-        db.log_system_event(conn, "server_start", f"host={args.host} port={args.port}")
+        db.log_system_event(
+            conn, "server_start", f"version={__version__} host={args.host} port={args.port}"
+        )
     app.run(host=args.host, port=args.port, debug=False)
 
 
@@ -377,6 +379,7 @@ def cmd_summary(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="signal-events")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", help="Create the local SQLite database.").set_defaults(

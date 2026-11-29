@@ -20,7 +20,7 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 from .. import (
-    analysis, config, coordinates, db, demo_map, duplicates, entities, importer, lantmateriet_ftp,
+    __version__, analysis, config, coordinates, db, demo_map, duplicates, entities, importer, lantmateriet_ftp,
     llm, naming, signal_client, tiles, triviality,
 )
 from ..reports import generator
@@ -302,6 +302,7 @@ def inject_header_status() -> dict:
         "header_last_receive_success": _format_dt(last_receive_success_at),
         "header_receive_error": receive_error,
         "header_missing_groups": missing_groups,
+        "app_version": __version__,
         "header_adjacent_statuses": adjacent_statuses,
         "header_demo_mode": demo_mode,
         "header_is_admin": _access_tier() == "admin",

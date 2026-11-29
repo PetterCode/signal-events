@@ -1,8 +1,9 @@
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from signal_events import cli, db, signal_client
+from signal_events import __version__, cli, db, signal_client
 
 
 def test_resolve_watch_group_prefers_an_explicit_argument():
@@ -178,6 +179,7 @@ def test_cmd_serve_logs_a_server_start_event():
     assert entries[0]["event_type"] == "server_start"
     assert "host=0.0.0.0" in entries[0]["detail"]
     assert "port=5001" in entries[0]["detail"]
+    assert f"version={__version__}" in entries[0]["detail"]
 
 
 def test_run_watch_in_background_reports_signalclierror_without_raising(capsys):
@@ -416,3 +418,16 @@ def test_cmd_summary_excludes_trivial_routine_events(tmp_path):
 
     content = output_path.read_text(encoding="utf-8")
     assert "Rapporter i underlaget: 1" in content
+
+
+def test_version_flag_prints_the_version(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--version"])
+    assert exc_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"signal-events {__version__}"
+
+
+def test_version_is_three_numbers():
+    """It becomes the git tag (vX.Y.Z) of a release."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
+

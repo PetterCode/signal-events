@@ -258,6 +258,14 @@ def test_header_status_strip_shows_unit_name_threat_level_and_last_adjacent_send
     assert b"Senast mottagning fr\xc3\xa5n Signal: Aldrig" in resp_after_send.data
 
 
+def test_every_page_shows_the_version_number():
+    from signal_events import __version__
+
+    resp = create_app().test_client().get("/events")
+
+    assert f"signal-events {__version__}</footer>".encode() in resp.data
+
+
 def test_header_names_missing_signal_groups_even_after_successful_receives():
     from signal_events import db as db_module
 
