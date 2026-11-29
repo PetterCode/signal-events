@@ -26,6 +26,12 @@ class SignalCliError(RuntimeError):
     pass
 
 
+class SignalGroupError(SignalCliError):
+    """signal-cli answered, but a group name doesn't resolve to exactly
+    one group -- as opposed to signal-cli itself failing, which says
+    nothing about whether the group exists."""
+
+
 _URI_RE = re.compile(r"(sgnl://\S+|tsdevice:/\S+)")
 _PHONE_RE = re.compile(r"\+\d{6,15}")
 
@@ -429,12 +435,12 @@ def find_group_id_by_name(name: str) -> str:
     matches = [g for g in groups if g["name"].strip().lower() == name.strip().lower()]
     if not matches:
         available = ", ".join(repr(g["name"]) for g in groups if g["name"]) or "(none found)"
-        raise SignalCliError(
+        raise SignalGroupError(
             f"No Signal group named {name!r} found for this account. "
             f"Groups available: {available}."
         )
     if len(matches) > 1:
-        raise SignalCliError(
+        raise SignalGroupError(
             f"Multiple Signal groups are named {name!r}; rename one of them "
             "in Signal so the name is unique."
         )
@@ -461,6 +467,52 @@ def watch_group(
 _WATCH_RETRY_DELAY_SECONDS = 5.0
 
 
+def _resolve_watch_groups(
+    incident_group_name: str, optional_group_names: list[str]
+) -> tuple[list[Optional[str]], list[str]]:
+    """Resolve watch_multi's group names. Returns (ids, missing_names),
+    where ids is [incident, *optional] with None for each optional group
+    that couldn't be resolved. The incident group is required: if it
+    fails to resolve, this raises, so nothing gets received (and thereby
+    consumed) while there's nowhere to put incident reports."""
+    group_ids: list[Optional[str]] = [find_group_id_by_name(incident_group_name)]
+    missing = []
+    for name in optional_group_names:
+        try:
+            group_ids.append(find_group_id_by_name(name))
+        except SignalGroupError:
+            group_ids.append(None)
+            missing.append(name)
+    return group_ids, missing
+
+
+def _store_missing_groups(conn: sqlite3.Connection, missing: list[str]) -> None:
+    """Record which watched groups are unresolved (shown on the header
+    status strip), logging only when that list changes."""
+    if missing == db.get_watch_missing_groups(conn):
+        return
+    db.set_watch_missing_groups(conn, missing)
+    if missing:
+        db.log_system_event(
+            conn, "watch_group_missing",
+            "Signal group(s) not found, still watching the others: "
+            + ", ".join(repr(name) for name in missing),
+        )
+    else:
+        db.log_system_event(conn, "watch_groups_found", "All watched Signal groups found.")
+
+
+def _has_unknown_group_message(
+    envelopes: list[dict[str, Any]], group_ids: list[Optional[str]]
+) -> bool:
+    for envelope in envelopes:
+        inner = envelope.get("envelope", envelope)
+        group_id = _envelope_group_id(inner) or _own_sync_message_group_id(inner)
+        if group_id is not None and group_id not in group_ids:
+            return True
+    return False
+
+
 def watch_multi(
     incident_group_name: str,
     adjacent_group_name: str,
@@ -470,7 +522,7 @@ def watch_multi(
     max_iterations: Optional[int] = None,
     retry_delay_seconds: float = _WATCH_RETRY_DELAY_SECONDS,
 ) -> Iterator[tuple[int, int, int, int]]:
-    """Resolve all four group names to ids once, then repeatedly long-poll
+    """Resolve all four group names to ids, then repeatedly long-poll
     signal-cli for new messages -- deliberately a *single* `receive` call
     per cycle covering all four groups (running multiple concurrent
     signal-cli processes against the same linked account can corrupt its
@@ -487,19 +539,27 @@ def watch_multi(
     completed, or forever if None (the caller stops it, e.g. on
     Ctrl+C).
 
-    A single bad cycle -- a transient network blip, signal-cli briefly
-    failing, an unexpected error from ingestion -- no longer kills the
-    loop: any exception during a cycle is caught, recorded via
+    A bad cycle -- a transient network blip, signal-cli briefly failing,
+    an unexpected error from ingestion -- doesn't kill the loop: any
+    exception during a cycle is caught, recorded via
     db.record_receive_attempt (so it's visible on the header status
     strip), logged to the system log (see below), and the loop waits
     `retry_delay_seconds` before trying again rather than raising and
-    ending the generator. Only the very first *unresolvable* problem
-    (find_group_id_by_name failing above, before the loop starts --
-    e.g. a typo'd or renamed group name) still raises immediately, since
-    retrying that forever would just repeat the same failure. System-log
-    writes are edge-triggered (once when a run of failures starts, once
-    when it recovers), not one per cycle, so a multi-hour outage doesn't
-    flood Systemlogg with hundreds of identical entries.
+    ending the generator. That covers startup too: if the groups can't
+    be listed (e.g. the device has been unlinked) or the incident group
+    can't be resolved, nothing is received and resolving is retried.
+    System-log writes are edge-triggered (once when a run of failures
+    starts, once when it recovers), not one per cycle, so a multi-hour
+    outage doesn't flood Systemlogg with hundreds of identical entries.
+
+    The other three groups are optional: one that can't be resolved is
+    skipped (and flagged via db.set_watch_missing_groups) while the rest
+    keep working. While any is missing, a message from an unrecognised
+    group triggers a new lookup *before* that cycle's envelopes are
+    ingested, so a group created later is picked up without a restart
+    and without dropping its first message. Note that messages from an
+    unrecognised group are otherwise discarded -- including those from a
+    watched group that was renamed in Signal but not in Inställningar.
 
     One more case is logged (every time, not edge-triggered -- it's rare
     enough not to flood anything): a message sent to the *incident* group
@@ -510,28 +570,53 @@ def watch_multi(
     thing happening on the other two groups, it's unambiguous enough to
     call out by name (see _own_sync_message_group_id's docstring for why
     it's otherwise invisible)."""
-    incident_group_id = find_group_id_by_name(incident_group_name)
-    adjacent_group_id = find_group_id_by_name(adjacent_group_name)
-    sensor_group_id = find_group_id_by_name(sensor_group_name)
-    tak_bridge_group_id = find_group_id_by_name(tak_bridge_group_name)
+    optional_names = [adjacent_group_name, sensor_group_name, tak_bridge_group_name]
+    with db.get_connection() as conn:
+        db.set_watch_missing_groups(conn, [])  # drop a previous run's list
+    group_ids: Optional[list[Optional[str]]] = None
+    missing: list[str] = []
     iterations = 0
     was_erroring = False
     while max_iterations is None or iterations < max_iterations:
         try:
+            if group_ids is None:
+                group_ids, missing = _resolve_watch_groups(incident_group_name, optional_names)
+                with db.get_connection() as conn:
+                    _store_missing_groups(conn, missing)
             envelopes = receive(timeout_seconds=poll_timeout_seconds)
+            if missing and _has_unknown_group_message(envelopes, group_ids):
+                try:
+                    group_ids, missing = _resolve_watch_groups(
+                        incident_group_name, optional_names
+                    )
+                except SignalCliError:
+                    pass  # keep the old ids: these envelopes must still be ingested
+                else:
+                    with db.get_connection() as conn:
+                        _store_missing_groups(conn, missing)
+            incident_group_id, adjacent_group_id, sensor_group_id, tak_bridge_group_id = group_ids
             incident_count = 0
             adjacent_count = 0
             sensor_count = 0
             tak_bridge_count = 0
             with db.get_connection() as conn:
                 for envelope in envelopes:
+                    # A missing group's id is None, which the ingest
+                    # functions take to mean "don't filter by group" --
+                    # so it has to be skipped here, never passed on.
                     if ingest_envelope(conn, envelope, group_id=incident_group_id):
                         incident_count += 1
-                    if ingest_adjacent_report(conn, envelope, group_id=adjacent_group_id):
+                    if adjacent_group_id is not None and ingest_adjacent_report(
+                        conn, envelope, group_id=adjacent_group_id
+                    ):
                         adjacent_count += 1
-                    if ingest_envelope(conn, envelope, group_id=sensor_group_id, is_sensor=True):
+                    if sensor_group_id is not None and ingest_envelope(
+                        conn, envelope, group_id=sensor_group_id, is_sensor=True
+                    ):
                         sensor_count += 1
-                    if ingest_envelope(conn, envelope, group_id=tak_bridge_group_id, is_tak_bridge=True):
+                    if tak_bridge_group_id is not None and ingest_envelope(
+                        conn, envelope, group_id=tak_bridge_group_id, is_tak_bridge=True
+                    ):
                         tak_bridge_count += 1
                     inner = envelope.get("envelope", envelope)
                     if _own_sync_message_group_id(inner) == incident_group_id:

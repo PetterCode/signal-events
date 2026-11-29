@@ -153,6 +153,12 @@
           Mottagning misslyckas{{ " — se Systemlogg" if header_is_admin else "" }}
         </span>
       {% endif %}
+      {% if header_missing_groups %}
+        <span class="badge badge-important"
+              title="Inget tas emot från dessa grupper. Kontrollera namnet under Inställningar och att Signal-kontot är medlem. Starta om servern efter ett namnbyte.">
+          Signalgrupp saknas: {{ header_missing_groups | join(", ") }}
+        </span>
+      {% endif %}
       {% if header_demo_mode %}
         <span class="badge badge-demo">DEMO-LÄGE AKTIVT</span>
       {% endif %}

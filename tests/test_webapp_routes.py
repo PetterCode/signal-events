@@ -258,6 +258,18 @@ def test_header_status_strip_shows_unit_name_threat_level_and_last_adjacent_send
     assert b"Senast mottagning fr\xc3\xa5n Signal: Aldrig" in resp_after_send.data
 
 
+def test_header_names_missing_signal_groups_even_after_successful_receives():
+    from signal_events import db as db_module
+
+    client = create_app().test_client()
+    assert "Signalgrupp saknas".encode() not in client.get("/events").data
+    with db_module.get_connection() as conn:
+        db_module.set_watch_missing_groups(conn, ["TAK Group"])
+        db_module.record_receive_attempt(conn)
+
+    assert "Signalgrupp saknas: TAK Group".encode() in client.get("/events").data
+
+
 def test_header_shows_a_warning_badge_when_receive_is_currently_failing():
     client = create_app().test_client()
     with db_module.get_connection() as conn:

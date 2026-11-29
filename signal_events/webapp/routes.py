@@ -262,6 +262,7 @@ def inject_header_status() -> dict:
         last_adjacent_send_at = db.get_last_adjacent_send(conn)
         last_receive_success_at = db.get_last_receive_success(conn)
         receive_error = db.get_last_receive_error(conn)
+        missing_groups = db.get_watch_missing_groups(conn)
         demo_mode = db.has_demo_events(conn)
         adjacent_reports = db.list_latest_adjacent_reports_per_unit(conn)
         threat_snapshot = db.get_threat_snapshot(conn)
@@ -300,6 +301,7 @@ def inject_header_status() -> dict:
         "header_last_adjacent_send": _format_dt(last_adjacent_send_at),
         "header_last_receive_success": _format_dt(last_receive_success_at),
         "header_receive_error": receive_error,
+        "header_missing_groups": missing_groups,
         "header_adjacent_statuses": adjacent_statuses,
         "header_demo_mode": demo_mode,
         "header_is_admin": _access_tier() == "admin",

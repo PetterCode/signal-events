@@ -214,11 +214,20 @@ page shows **"Senast mottagning från Signal: ..."** plus a red
 Systemlogg (admin-only, see below) records when watching started,
 stopped, started failing, and recovered — so a multi-hour outage shows
 up as two log lines (when it started, when it recovered), not hundreds
-of identical ones. Only one thing still stops the loop outright: an
-unresolvable Signal group name (a typo, a renamed/deleted group) at
-startup, since retrying that forever would just repeat the same
-failure — fix the name (`--group`/`SIGNAL_EVENTS_WATCH_GROUP`, or the
-Signal group settings in Inställningar) and restart.
+of identical ones. Startup is covered too: if the groups can't be listed
+(for example because the device has been unlinked), the error shows in
+the header and watching is retried until it works.
+
+**A missing group doesn't stop the others.** Only the incident group is
+required — while it can't be found (a typo, a renamed or deleted group),
+nothing is received, so messages stay waiting in Signal, and the lookup
+is retried. If the report, sensor or TAK-brygga group can't be found,
+the rest are watched as usual and the header shows **"Signalgrupp
+saknas: ..."**. A group created later is picked up when a message from it
+arrives, so the badge stays until then. **Renaming is different:**
+messages received from an unrecognised group are discarded, so after
+renaming a group in Signal, update the name in Inställningar and restart
+before anyone posts in it.
 
 **Testing ingestion by messaging the incident group yourself?** Send it
 from a *different* phone/account than the one signal-cli is linked or
@@ -339,14 +348,13 @@ python -m signal_events serve --watch --watch-group "Stabsassistent test-händel
 ```
 
 If the poller fails (no network, signal-cli not linked, an unexpected
-error), it retries automatically every 5 seconds rather than stopping
-itself — the web UI keeps working normally either way, and the failure
-is visible on the header status strip (a red "Mottagning misslyckas"
-badge, plus "Senast mottagning från Signal: ...") and in Systemlogg,
-not just the server's terminal output. Only a wrong/renamed/deleted
-`--watch-group` name stops the poller outright, since that can't be
-fixed by retrying — restart `serve --watch` with the correct name once
-it's known. `--watch-poll-timeout` mirrors `watch`'s `--poll-timeout`.
+error), including while starting up, it retries automatically rather
+than stopping itself — the web UI keeps working normally either way, and
+the failure is visible on the header status strip (a red "Mottagning
+misslyckas" badge, plus "Senast mottagning från Signal: ...") and in
+Systemlogg, not just the server's terminal output. A missing group is
+handled as described under "A missing group doesn't stop the others"
+above. `--watch-poll-timeout` mirrors `watch`'s `--poll-timeout`.
 
 **Structured person/vehicle descriptions (Kännetecken).** On any event's
 edit form, "+ Lägg till person" and "+ Lägg till fordon" open a small

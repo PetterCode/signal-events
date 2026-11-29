@@ -552,6 +552,114 @@ def test_watch_multi_dispatches_tak_bridge_group_and_tags_is_tak_bridge():
         assert events[0]["is_sensor"] == 0  # not exempted from duplicates.py, unlike a sensor event
 
 
+def _fake_find(existing):
+    """A find_group_id_by_name stand-in that only knows `existing`
+    (name -> id) -- mutate the dict to "create" a group mid-run."""
+    def find(name):
+        if name not in existing:
+            raise signal_client.SignalGroupError(f"No Signal group named {name!r} found")
+        return existing[name]
+    return find
+
+
+_GROUP_NAMES = ("Incident Group", "Adjacent Group", "Sensor Group", "TAK Group")
+
+
+def test_watch_multi_keeps_receiving_when_optional_groups_are_missing():
+    """One missing group used to stop all receiving. And a missing
+    group's id must never reach ingest_* as None, which means "no group
+    filter" -- that would import messages from every other chat."""
+    from signal_events import db as db_module
+
+    envelopes = [
+        _group_envelope(1, "INCIDENT_GID", message="Fordon vid grinden"),
+        _group_envelope(2, "PRIVATE_CHAT_GID", message="Middag på fredag?"),
+        _adjacent_envelope(3, "ANOTHER_CHAT_GID", filename="Kompani_2_301842_aterkommande.pdf"),
+    ]
+    with patch.object(
+        signal_client, "find_group_id_by_name",
+        side_effect=_fake_find({"Incident Group": "INCIDENT_GID"}),
+    ), patch.object(signal_client, "receive", return_value=envelopes):
+        counts = list(signal_client.watch_multi(*_GROUP_NAMES, max_iterations=1))
+
+    assert counts == [(1, 0, 0, 0)]
+    with db_module.get_connection() as conn:
+        assert [e["raw_text"] for e in db_module.list_events(conn)] == ["Fordon vid grinden"]
+        assert db_module.list_latest_adjacent_reports_per_unit(conn) == []
+        assert db_module.get_watch_missing_groups(conn) == list(_GROUP_NAMES[1:])
+        assert db_module.get_last_receive_error(conn) is None
+
+
+def test_watch_multi_picks_up_a_group_created_later_without_losing_its_first_message():
+    from signal_events import db as db_module
+
+    existing = {
+        "Incident Group": "INCIDENT_GID", "Adjacent Group": "ADJACENT_GID",
+        "Sensor Group": "SENSOR_GID",
+    }
+
+    def receive(timeout_seconds):
+        existing["TAK Group"] = "TAK_GID"
+        return [_group_envelope(1, "TAK_GID", message="Person vid östra grinden")]
+
+    with patch.object(
+        signal_client, "find_group_id_by_name", side_effect=_fake_find(existing)
+    ), patch.object(signal_client, "receive", side_effect=receive):
+        counts = list(signal_client.watch_multi(*_GROUP_NAMES, max_iterations=1))
+
+    assert counts == [(0, 0, 0, 1)]
+    with db_module.get_connection() as conn:
+        assert db_module.get_watch_missing_groups(conn) == []
+        types = [e["event_type"] for e in db_module.list_system_log(conn)]
+        assert types.count("watch_group_missing") == 1
+        assert types.count("watch_groups_found") == 1
+
+
+def test_watch_multi_still_ingests_when_the_new_lookup_fails():
+    """The envelopes are already consumed from Signal at that point, so a
+    failing re-lookup must not drop them."""
+    envelopes = [
+        _group_envelope(1, "INCIDENT_GID", message="Fordon vid grinden"),
+        _group_envelope(2, "PRIVATE_CHAT_GID", message="hej"),
+    ]
+    found = ["INCIDENT_GID", "ADJACENT_GID", "SENSOR_GID",
+             signal_client.SignalGroupError("missing"),
+             signal_client.SignalCliError("listGroups timed out")]
+    with patch.object(signal_client, "find_group_id_by_name", side_effect=found), \
+         patch.object(signal_client, "receive", return_value=envelopes):
+        counts = list(signal_client.watch_multi(*_GROUP_NAMES, max_iterations=1))
+
+    assert counts == [(1, 0, 0, 0)]
+
+
+@pytest.mark.parametrize("failure", [
+    signal_client.SignalCliError("signal-cli listGroups failed: [403] Authorization failed!"),
+    signal_client.SignalGroupError("No Signal group named 'Incident Group' found"),
+])
+def test_watch_multi_reports_and_retries_a_startup_failure(failure):
+    """A failure before the first receive used to end the watcher with
+    nothing on the header status strip. Nothing may be received until the
+    incident group resolves, or its messages would be consumed and lost."""
+    from signal_events import db as db_module
+
+    errors_seen = []
+    found = [failure, "INCIDENT_GID", "ADJACENT_GID", "SENSOR_GID", "TAK_GID"]
+    with patch.object(signal_client, "find_group_id_by_name", side_effect=found), \
+         patch.object(signal_client, "receive", return_value=[]) as mock_receive:
+        for _ in signal_client.watch_multi(
+            *_GROUP_NAMES, max_iterations=2, retry_delay_seconds=0
+        ):
+            with db_module.get_connection() as conn:
+                errors_seen.append(db_module.get_last_receive_error(conn))
+
+    assert errors_seen == [str(failure), None]
+    assert mock_receive.call_count == 1
+    with db_module.get_connection() as conn:
+        types = [e["event_type"] for e in db_module.list_system_log(conn)]
+    assert types.count("watch_error") == 1
+    assert types.count("watch_recovered") == 1
+
+
 def test_watch_multi_records_receive_status_on_success():
     from signal_events import db as db_module
 

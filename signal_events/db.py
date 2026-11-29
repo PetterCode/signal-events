@@ -204,6 +204,10 @@ LAST_ADJACENT_SEND_KEY = "last_adjacent_send_at"
 LAST_RECEIVE_ATTEMPT_KEY = "last_receive_attempt_at"
 LAST_RECEIVE_SUCCESS_KEY = "last_receive_success_at"
 LAST_RECEIVE_ERROR_KEY = "last_receive_error"
+# Watched groups the running poller couldn't resolve (JSON list of names)
+# -- kept apart from LAST_RECEIVE_ERROR_KEY, which every successful
+# receive clears.
+WATCH_MISSING_GROUPS_KEY = "watch_missing_groups"
 
 # Keys used in the `settings` table for a human-set override of the
 # current threat level (see Sammanställd hotbedömning's "Manuell
@@ -1078,6 +1082,14 @@ def record_receive_attempt(conn: sqlite3.Connection, error: Optional[str] = None
         conn.execute("DELETE FROM settings WHERE key = ?", (LAST_RECEIVE_ERROR_KEY,))
     else:
         set_setting(conn, LAST_RECEIVE_ERROR_KEY, error)
+
+
+def get_watch_missing_groups(conn: sqlite3.Connection) -> list[str]:
+    return json.loads(get_setting(conn, WATCH_MISSING_GROUPS_KEY) or "[]")
+
+
+def set_watch_missing_groups(conn: sqlite3.Connection, names: list[str]) -> None:
+    set_setting(conn, WATCH_MISSING_GROUPS_KEY, json.dumps(names))
 
 
 def get_threat_override(conn: sqlite3.Connection) -> Optional[dict]:

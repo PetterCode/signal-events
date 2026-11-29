@@ -162,11 +162,22 @@ def _run_watch_loop(incident_group: str, poll_timeout: int, prefix: str = "") ->
         )
     silent_polls = 0
     was_erroring = False
+    reported_missing: list[str] = []
     for incident_count, adjacent_count, sensor_count, tak_bridge_count in signal_client.watch_multi(
         incident_group, adjacent_group, sensor_group, tak_bridge_group, poll_timeout_seconds=poll_timeout
     ):
         with db.get_connection() as conn:
             current_error = db.get_last_receive_error(conn)
+            missing_groups = db.get_watch_missing_groups(conn)
+        if missing_groups != reported_missing:
+            if missing_groups:
+                print(
+                    f"{prefix}Signalgrupp saknas: {', '.join(missing_groups)}. "
+                    "Övriga grupper bevakas som vanligt.", file=sys.stderr,
+                )
+            else:
+                print(f"{prefix}Alla Signalgrupper hittades.")
+            reported_missing = missing_groups
         if current_error:
             if not was_erroring:
                 print(f"{prefix}signal-cli receive misslyckas: {current_error}", file=sys.stderr)
@@ -227,6 +238,7 @@ def _run_watch_in_background(incident_group: str, poll_timeout: int) -> None:
             "fortsätter fungera som vanligt.", file=sys.stderr,
         )
         with db.get_connection() as conn:
+            db.record_receive_attempt(conn, error=str(exc))
             db.log_system_event(conn, "watch_stopped", str(exc))
     except Exception as exc:  # pragma: no cover - last-resort safety net
         # signal_client.watch_multi already retries anything it
@@ -240,6 +252,7 @@ def _run_watch_in_background(incident_group: str, poll_timeout: int) -> None:
             "fortsätter fungera som vanligt.", file=sys.stderr,
         )
         with db.get_connection() as conn:
+            db.record_receive_attempt(conn, error=f"Bevakningen avstängd: {exc}")
             db.log_system_event(conn, "watch_stopped", f"Oväntat fel: {exc}")
 
 

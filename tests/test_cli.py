@@ -193,6 +193,8 @@ def test_run_watch_in_background_reports_signalclierror_without_raising(capsys):
     stopped = [e for e in entries if e["event_type"] == "watch_stopped"]
     assert len(stopped) == 1
     assert "no group" in stopped[0]["detail"]
+    with db.get_connection() as conn:
+        assert db.get_last_receive_error(conn) == "no group"  # shown in the header
 
 
 def test_run_watch_in_background_survives_an_unexpected_exception(capsys):
@@ -215,6 +217,8 @@ def test_run_watch_in_background_survives_an_unexpected_exception(capsys):
     stopped = [e for e in entries if e["event_type"] == "watch_stopped"]
     assert len(stopped) == 1
     assert "kaboom" in stopped[0]["detail"]
+    with db.get_connection() as conn:
+        assert "kaboom" in db.get_last_receive_error(conn)
 
 
 def test_cmd_report_excludes_newly_classified_trivial_events(tmp_path):
